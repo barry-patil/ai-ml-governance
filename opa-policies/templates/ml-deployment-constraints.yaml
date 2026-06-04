@@ -1,0 +1,92 @@
+---
+# Requires all ML model deployments to carry version tracking, team attribution,
+# and a model registry reference. Without these, cost allocation is impossible
+# and the EU AI Act audit trail breaks down.
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: mldeploymentrequirements
+spec:
+  crd:
+    spec:
+      names:
+        kind: MLDeploymentRequirements
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            requiredLabels:
+              type: array
+              items:
+                type: string
+            requiredAnnotations:
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package mldeploymentrequirements
+
+        violation[{"msg": msg}] {
+          # Only apply to deployments in the ml-workloads namespace
+          input.review.object.metadata.namespace == "ml-workloads"
+          input.review.object.kind == "Deployment"
+
+          required_labels := {"model-name", "model-version", "team", "environment"}
+          provided_labels := {label | input.review.object.metadata.labels[label]}
+          missing := required_labels - provided_labels
+          count(missing) > 0
+
+          msg := sprintf("ML deployment is missing required labels: %v", [missing])
+        }
+
+        violation[{"msg": msg}] {
+          input.review.object.metadata.namespace == "ml-workloads"
+          input.review.object.kind == "Deployment"
+
+          not input.review.object.metadata.annotations["ml.pratik.io/model-registry-path"]
+          msg := "ML deployment must include annotation 'ml.pratik.io/model-registry-path' referencing the MLflow model URI"
+        }
+
+        violation[{"msg": msg}] {
+          input.review.object.metadata.namespace == "ml-workloads"
+          input.review.object.kind == "Deployment"
+
+          not input.review.object.metadata.annotations["ml.pratik.io/risk-assessment"]
+          msg := "ML deployment must include 'ml.pratik.io/risk-assessment' annotation (low/medium/high) for EU AI Act classification"
+        }
+---
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: gpuinstancelimits
+spec:
+  crd:
+    spec:
+      names:
+        kind: GPUInstanceLimits
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            allowedInstanceTypes:
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package gpuinstancelimits
+
+        violation[{"msg": msg}] {
+          input.review.object.kind == "Deployment"
+          container := input.review.object.spec.template.spec.containers[_]
+          limits := container.resources.limits
+
+          # Check for GPU requests
+          gpu_count := to_number(limits["nvidia.com/gpu"])
+          gpu_count > 4
+
+          msg := sprintf("GPU request of %v exceeds maximum of 4 per container. Raise a request with the platform team for larger allocations.", [gpu_count])
+        }

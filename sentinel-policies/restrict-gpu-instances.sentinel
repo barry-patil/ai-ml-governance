@@ -1,0 +1,69 @@
+# Sentinel policy for Terraform plans.
+# Blocks unauthorized GPU instance types and enforces cost tagging on ML infrastructure.
+# Runs at plan time — stops expensive resources before they're provisioned.
+
+import "tfplan/v2" as tfplan
+
+# Only these instance types are approved for ML workloads.
+# Anything larger requires a capacity request through the platform team.
+APPROVED_GPU_INSTANCES = [
+  "p3.2xlarge",
+  "p3.8xlarge",
+  "g4dn.xlarge",
+  "g4dn.2xlarge",
+  "g4dn.4xlarge",
+  "inf1.xlarge",
+  "inf1.2xlarge",
+]
+
+REQUIRED_TAGS = ["team", "project", "cost-centre", "environment", "model-name"]
+
+# Find all EC2 instances and EKS node groups being created or changed
+all_ec2_instances = filter tfplan.resource_changes as _, rc {
+  rc.type is "aws_instance" and
+  rc.mode is "managed" and
+  (rc.change.actions contains "create" or rc.change.actions contains "update")
+}
+
+all_node_groups = filter tfplan.resource_changes as _, rc {
+  rc.type is "aws_eks_node_group" and
+  rc.mode is "managed" and
+  (rc.change.actions contains "create" or rc.change.actions contains "update")
+}
+
+# Rule 1: GPU instance type must be in approved list
+gpu_instances_approved = rule {
+  all all_ec2_instances as _, instance {
+    instance_type := instance.change.after.instance_type else ""
+    not contains(instance_type, "p") or
+    not contains(instance_type, "g4") or
+    instance_type in APPROVED_GPU_INSTANCES
+  }
+}
+
+# Rule 2: All resources must have required tags
+resources_tagged = rule {
+  all all_ec2_instances as _, instance {
+    tags := instance.change.after.tags else {}
+    all REQUIRED_TAGS as tag {
+      tags[tag] is not ""
+    }
+  }
+}
+
+# Rule 3: No GPU instances in non-production environments without approval annotation
+no_unapproved_prod_gpu = rule {
+  all all_ec2_instances as _, instance {
+    tags  := instance.change.after.tags else {}
+    itype := instance.change.after.instance_type else ""
+
+    # If it's a GPU instance in dev/staging, require explicit approval tag
+    (not (itype in ["p3.2xlarge","p3.8xlarge","g4dn.xlarge","g4dn.2xlarge"])) or
+    (tags["environment"] is "production") or
+    (tags["approved-for-nonprod"] is "true")
+  }
+}
+
+main = rule {
+  gpu_instances_approved and resources_tagged and no_unapproved_prod_gpu
+}
