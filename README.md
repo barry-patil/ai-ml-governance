@@ -100,3 +100,9 @@ The annotations enforced by OPA map to specific Act requirements:
 | `ml.pratik.io/model-registry-path` | Art. 12 — Record keeping |
 | `ml.pratik.io/risk-assessment` | Art. 9 — Risk management system |
 | `team` | Art. 22 — Accountability |
+
+---
+
+## Architecture
+
+The full architecture diagram is in [architecture.drawio](./architecture.drawio). Open it at [app.diagrams.net](https://app.diagrams.net) — File → Open from Device → select the file.
